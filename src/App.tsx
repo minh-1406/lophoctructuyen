@@ -790,7 +790,14 @@ export default function App() {
 
   const openCloudModal = () => {
     setShowCloudModal(true);
-    syncWithCloudNow(false);
+    const isVercel = window.location.hostname.includes('vercel.app');
+    if (isVercel && !connectedEmail && !cloudUser) {
+      setShowGoogleEmailPrompt(true);
+      setGoogleEmailDraft('quangminh1485@gmail.com');
+      setCloudSyncMsg('Trên Vercel, bạn có thể kết nối và đồng bộ ngay lập tức bằng tài khoản Gmail của mình mà không cần popup Google.');
+    } else {
+      syncWithCloudNow(false);
+    }
   };
 
   const handleConfirmGoogleEmailLogin = async () => {
@@ -807,13 +814,59 @@ export default function App() {
   };
 
   const handleCloudLogin = async () => {
-    setShowGoogleEmailPrompt(true);
-    if (!googleEmailDraft && connectedEmail) {
-      setGoogleEmailDraft(connectedEmail);
-    } else if (!googleEmailDraft) {
-      setGoogleEmailDraft('quangminh1485@gmail.com');
+    // Open Google Account Chooser (supports multi-account selection) via Google Identity Services Token Client
+    if (typeof (window as any).google !== 'undefined' && (window as any).google?.accounts?.oauth2) {
+      setCloudSyncing(true);
+      setCloudSyncMsg('Đang mở bảng chọn tài khoản Google...');
+      try {
+        const client = (window as any).google.accounts.oauth2.initTokenClient({
+          client_id: OAUTH_CLIENT_ID,
+          scope: 'email profile openid',
+          prompt: 'select_account',
+          callback: async (resp: any) => {
+            setCloudSyncing(false);
+            if (resp && resp.access_token) {
+              try {
+                const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                  headers: { Authorization: `Bearer ${resp.access_token}` },
+                });
+                const userinfo = await infoRes.json();
+                if (userinfo && userinfo.email) {
+                  await switchCloudAccountAndSync(userinfo.email, userinfo.email);
+                  setShowGoogleEmailPrompt(false);
+                  setShowCloudModal(false);
+                  return;
+                }
+              } catch {}
+            }
+            setShowGoogleEmailPrompt(true);
+            setCloudSyncMsg('Vui lòng chọn tài khoản Google hoặc nhập Gmail bên dưới để đồng bộ.');
+          },
+        });
+        client.requestAccessToken();
+        return;
+      } catch {
+        setCloudSyncing(false);
+      }
     }
-    setCloudSyncMsg('Google chặn popup OAuth trên tên miền Vercel khi chưa cấu hình Authorized Origins. Hãy bấm "Kết nối nhanh" bên dưới để đồng bộ 100% tức thì không cần popup.');
+
+    // Fallback to Firebase popup with prompt select_account
+    try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, googleProvider);
+      setShowGoogleEmailPrompt(false);
+      if (cred?.user?.email) {
+        await switchCloudAccountAndSync(cred.user.email, cred.user.email);
+      } else {
+        await syncWithCloudNow(true);
+      }
+      setShowCloudModal(false);
+    } catch (err: any) {
+      setShowGoogleEmailPrompt(true);
+      setCloudSyncMsg('Để đăng nhập Google trên Vercel, hãy đảm bảo "lophoctructuyen.vercel.app" đã được thêm vào Authorized domains trong Firebase Console.');
+    } finally {
+      setCloudSyncing(false);
+    }
   };
 
   const handleCloudLogout = async () => {
